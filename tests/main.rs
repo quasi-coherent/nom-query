@@ -1,6 +1,6 @@
 use nom::error::Error;
-use nom_sql::Statement;
-use nom_sql::dialect::{Defaults, Dialect, MySql, Postgres, Sqlite};
+use nom_query::Statement;
+use nom_query::dialect::{Defaults, Dialect, MySql, Postgres, Sqlite};
 
 fn split<'a, D>(dialect: D, sql: &'a str) -> Vec<&'a str>
 where

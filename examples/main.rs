@@ -1,6 +1,6 @@
-use nom_sql::bytes::complete::statement;
-use nom_sql::dialect::Postgres;
-use nom_sql::{Parser as _, Statement};
+use nom_query::bytes::complete::statement;
+use nom_query::dialect::Postgres;
+use nom_query::{Parser as _, Statement};
 
 const SQL: &str = r#"
 SELECT blah

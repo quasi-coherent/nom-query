@@ -1,4 +1,4 @@
-//! # nom-sql
+//! # nom-query
 //!
 //! A [`nom`] parser library for SQL.
 //!
