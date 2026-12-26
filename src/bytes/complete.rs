@@ -4,10 +4,11 @@ use nom::bytes::complete::{
     tag, take_till, take_till1, take_while, take_while1,
 };
 use nom::bytes::{tag_no_case, take_until};
-use nom::character::complete::{anychar, char as chr};
+use nom::character::complete::{anychar, char as chr, multispace1};
 use nom::character::satisfy;
-use nom::combinator::{not, recognize};
+use nom::combinator::{eof, not, opt, recognize};
 use nom::error::ParseError;
+use nom::multi::many0_count;
 use nom::sequence::{delimited, terminated};
 use nom::{IResult, Parser};
 
@@ -180,27 +181,98 @@ pub fn dollar_quoted<'a, E: ParseError<&'a str>>(
     Ok((rest, recognized(i, rest)))
 }
 
-/// Parse a `BEGIN ... [END/COMMIT/ROLLBACK]` block.
+/// Parse a `BEGIN` block.
+///
+/// A transaction, e.g. `BEGIN;` or `BEGIN IMMEDIATE;`, is closed by a statement
+/// that is an `END`, `COMMIT`, `ROLLBACK`, or `ABORT`.  Otherwise it is the
+/// body of a routine or trigger, which only `END` closes since it can contain
+/// the others.
 pub fn begin_end<'a, D, E>(i: &'a str, d: &D) -> IResult<&'a str, &'a str, E>
 where
     D: Dialect<'a, Error = E>,
     E: ParseError<&'a str>,
 {
     let (rest, _) = keyword("begin").parse(i)?;
-    let end = alt((keyword("end"), keyword("commit"), keyword("rollback")));
-    let (rest, _) = through(rest, |i: &'a str| token(i, d), end)?;
+    let is_transaction = transaction_start::<E>(rest).is_ok();
+    let (rest, _) = if is_transaction {
+        through(rest, statement(d), transaction_end)?
+    } else {
+        through(rest, |i: &'a str| token(i, d), block_end)?
+    };
     Ok((rest, recognized(i, rest)))
 }
 
-/// Parse a `CASE ... END` expression.
+/// Parse a `CASE ... END` expression or a `CASE ... END CASE` statement.
 pub fn case_end<'a, D, E>(i: &'a str, d: &D) -> IResult<&'a str, &'a str, E>
 where
     D: Dialect<'a, Error = E>,
     E: ParseError<&'a str>,
 {
     let (rest, _) = keyword("case").parse(i)?;
-    let (rest, _) = through(rest, |i: &'a str| token(i, d), keyword("end"))?;
+    let (rest, _) = through(rest, |i: &'a str| token(i, d), block_end)?;
+    let (rest, _) = opt((multispace1, keyword("case"))).parse(rest)?;
     Ok((rest, recognized(i, rest)))
+}
+
+// What follows a `BEGIN` that starts a transaction: the end of the statement or
+// a transaction option.
+fn transaction_start<'a, E: ParseError<&'a str>>(
+    i: &'a str,
+) -> IResult<&'a str, &'a str, E> {
+    let (rest, _) = skipped(i)?;
+    alt((
+        tag(";"),
+        eof,
+        keyword("transaction"),
+        keyword("work"),
+        // PostgreSQL
+        keyword("isolation"),
+        keyword("read"),
+        keyword("deferrable"),
+        // Not just `NOT`: MariaDB has `BEGIN NOT ATOMIC` for compound blocks.
+        recognize((keyword("not"), multispace1, keyword("deferrable"))),
+        // SQLite
+        keyword("deferred"),
+        keyword("immediate"),
+        keyword("exclusive"),
+    ))
+    .parse(rest)
+}
+
+// The start of a statement that closes a transaction.
+fn transaction_end<'a, E: ParseError<&'a str>>(
+    i: &'a str,
+) -> IResult<&'a str, &'a str, E> {
+    let (rest, _) = skipped(i)?;
+    // `ROLLBACK [WORK | TRANSACTION] TO x` only returns to a savepoint.
+    let option = alt((keyword("work"), keyword("transaction")));
+    let to = (opt((multispace1, option)), multispace1, keyword("to"));
+    let rollback = terminated(keyword("rollback"), not(to));
+    // `ABORT` is `ROLLBACK` in PostgreSQL.
+    alt((keyword("end"), keyword("commit"), rollback, keyword("abort")))
+        .parse(rest)
+}
+
+// Any whitespace and comments.
+fn skipped<'a, E: ParseError<&'a str>>(
+    i: &'a str,
+) -> IResult<&'a str, &'a str, E> {
+    let skip = alt((multispace1, mysql_line_comment, block_comment));
+    recognize(many0_count(skip)).parse(i)
+}
+
+// An `END` that closes a `BEGIN`/`CASE`, as opposed to one that closes a
+// control flow statement inside it it, e.g. `END IF`.
+fn block_end<'a, E: ParseError<&'a str>>(
+    i: &'a str,
+) -> IResult<&'a str, &'a str, E> {
+    let nested = alt((
+        keyword("if"),
+        keyword("loop"),
+        keyword("while"),
+        keyword("repeat"),
+    ));
+    terminated(keyword("end"), not((multispace1, nested))).parse(i)
 }
 
 /// Parse a keyword `kw`.

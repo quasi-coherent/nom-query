@@ -37,7 +37,7 @@ fn statements_iter<'a>() -> Result<Vec<&'a str>, Box<dyn std::error::Error>> {
     )
 }
 
-/// Using the parser combinator [`statement`] to incrementally parse a query.
+/// Using the parser combinator `statement` to incrementally parse a query.
 fn combinator<'a>() -> Result<Vec<&'a str>, Box<dyn std::error::Error>> {
     let mut statements = Vec::new();
     let (rest, stat) = statement(&Postgres).parse(SQL)?;
